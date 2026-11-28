@@ -1,4 +1,5 @@
 import {
+  AdPlacementKind,
   PortalAdapter,
   RewardedAdCallbacks,
   safeStorageGet,
@@ -28,6 +29,13 @@ interface YandexSdkInstance {
         onError?: (err?: unknown) => void;
       };
     }) => void;
+    showFullscreenAdv?: (opts: {
+      callbacks?: {
+        onOpen?: () => void;
+        onClose?: (wasShown?: boolean) => void;
+        onError?: (err?: unknown) => void;
+      };
+    }) => void;
   };
   getPlayer?: (opts?: { scopes?: boolean }) => Promise<YandexPlayer>;
   getLeaderboards?: () => Promise<YandexLeaderboards>;
@@ -48,6 +56,7 @@ export class YandexGamesAdapter implements PortalAdapter {
   private loadingReadySent = false;
   private adRequestInFlight = false;
   private lastSubmittedScore = 0;
+  private lastInterstitialAt = 0;
   private readonly leaderboardName: string;
 
   constructor() {
@@ -106,14 +115,16 @@ export class YandexGamesAdapter implements PortalAdapter {
   }
 
   public requestRewardedAd(
+    _placement: AdPlacementKind,
     onReward: () => void,
     onFallbackModal: () => void,
     callbacks?: RewardedAdCallbacks
   ): void {
     if (this.adRequestInFlight) return;
-    const { onStart, onError, onDone } = callbacks ?? {};
+    const { onStart, onDismissed, onDone } = callbacks ?? {};
     const showRewardedVideo = this.ysdk?.adv?.showRewardedVideo;
     if (typeof showRewardedVideo !== 'function') {
+      onDone?.();
       onFallbackModal();
       return;
     }
@@ -124,15 +135,20 @@ export class YandexGamesAdapter implements PortalAdapter {
     let rewarded = false;
     let settled = false;
 
-    const finalize = (reason?: string) => {
+    const finalize = (mode: 'done' | 'fallback') => {
       if (settled) return;
       settled = true;
       this.adRequestInFlight = false;
       this.gameplayStart();
+      if (mode === 'fallback') {
+        onDone?.();
+        onFallbackModal();
+        return;
+      }
       if (rewarded) {
         onReward();
-      } else if (reason) {
-        onError?.(reason);
+      } else {
+        onDismissed?.();
       }
       onDone?.();
     };
@@ -147,26 +163,53 @@ export class YandexGamesAdapter implements PortalAdapter {
             rewarded = true;
           },
           onClose: () => {
-            finalize();
+            finalize('done');
           },
           onError: () => {
-            if (!rewarded) {
-              settled = true;
-              this.adRequestInFlight = false;
-              this.gameplayStart();
-              onDone?.();
-              onFallbackModal();
-            } else {
-              finalize();
-            }
+            finalize(rewarded ? 'done' : 'fallback');
           },
         },
       });
     } catch {
-      this.adRequestInFlight = false;
-      this.gameplayStart();
-      onFallbackModal();
+      finalize('fallback');
     }
+  }
+
+  public async showInterstitialAd(_placement: 'stage_clear' | 'game_over'): Promise<void> {
+    const showFullscreen = this.ysdk?.adv?.showFullscreenAdv;
+    if (typeof showFullscreen !== 'function') return;
+    const now = Date.now();
+    if (now - this.lastInterstitialAt < 45000) return;
+    this.lastInterstitialAt = now;
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        this.gameplayStart();
+        resolve();
+      };
+      const timer = setTimeout(done, 4500);
+      try {
+        this.gameplayStop();
+        showFullscreen({
+          callbacks: {
+            onOpen: () => this.gameplayStop(),
+            onClose: () => {
+              clearTimeout(timer);
+              done();
+            },
+            onError: () => {
+              clearTimeout(timer);
+              done();
+            },
+          },
+        });
+      } catch {
+        clearTimeout(timer);
+        done();
+      }
+    });
   }
 
   public async submitScore(score: number): Promise<void> {

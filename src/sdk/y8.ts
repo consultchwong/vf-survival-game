@@ -1,4 +1,5 @@
 import {
+  AdPlacementKind,
   PortalAdapter,
   RewardedAdCallbacks,
   safeStorageGet,
@@ -47,6 +48,7 @@ export class Y8Adapter implements PortalAdapter {
   private adRequestInFlight = false;
   private lastSubmittedScore = 0;
   private lastSubmitAt = 0;
+  private lastInterstitialAt = 0;
   private readonly appId: string;
   private readonly table: string;
 
@@ -90,14 +92,16 @@ export class Y8Adapter implements PortalAdapter {
   }
 
   public requestRewardedAd(
+    placement: AdPlacementKind,
     onReward: () => void,
     onFallbackModal: () => void,
     callbacks?: RewardedAdCallbacks
   ): void {
     if (this.adRequestInFlight) return;
-    const { onStart, onError, onDone } = callbacks ?? {};
+    const { onStart, onDismissed, onError, onDone } = callbacks ?? {};
     const sdk = typeof window !== 'undefined' ? window.y8?.sdk?.() : undefined;
     if (!this.sdkReady || !sdk || typeof sdk.showAd !== 'function') {
+      onDone?.();
       onFallbackModal();
       return;
     }
@@ -106,57 +110,78 @@ export class Y8Adapter implements PortalAdapter {
     onStart?.();
     let settled = false;
     let viewed = false;
-    const finish = (granted: boolean, reason?: string) => {
+    const finish = (outcome: 'reward' | 'dismissed' | 'error' | 'fallback', reason?: string) => {
       if (settled) return;
       settled = true;
       this.adRequestInFlight = false;
-      if (granted) onReward();
-      else if (reason) onError?.(reason);
-      onDone?.();
+      if (outcome === 'reward') {
+        onReward();
+        onDone?.();
+      } else if (outcome === 'dismissed') {
+        onDismissed?.();
+        onDone?.();
+      } else if (outcome === 'error') {
+        onError?.(reason || 'unavailable');
+        onDone?.();
+      } else {
+        onDone?.();
+        onFallbackModal();
+      }
     };
 
     try {
       void sdk
         .showAd({
           type: 'reward',
-          name: 'vfsurvival-reward',
+          name: `vf-survival-${placement}`,
+          beforeAd: () => onStart?.(),
           beforeReward: (showAdFn) => {
             try {
               showAdFn();
             } catch {
-              finish(false, 'unavailable');
+              finish('fallback');
             }
           },
           adViewed: () => {
             viewed = true;
-            finish(true);
+            finish('reward');
           },
-          adDismissed: () => finish(false),
+          adDismissed: () => finish('dismissed'),
+          afterAd: () => onDone?.(),
           adBreakDone: (info) => {
             if (settled) return;
             if (viewed || info?.breakStatus === 'viewed') {
-              finish(true);
+              finish('reward');
             } else if (info?.breakStatus === 'dismissed') {
-              finish(false);
+              finish('dismissed');
             } else {
-              settled = true;
-              this.adRequestInFlight = false;
-              onDone?.();
-              onFallbackModal();
+              finish('fallback');
             }
           },
         })
-        .catch(() => {
-          if (!settled) {
-            settled = true;
-            this.adRequestInFlight = false;
-            onDone?.();
-            onFallbackModal();
-          }
-        });
+        .catch(() => finish('fallback'));
     } catch {
-      this.adRequestInFlight = false;
-      onFallbackModal();
+      finish('fallback');
+    }
+  }
+
+  public async showInterstitialAd(placement: 'stage_clear' | 'game_over'): Promise<void> {
+    if (!this.sdkReady) return;
+    const sdk = window.y8?.sdk?.();
+    if (!sdk || typeof sdk.showAd !== 'function') return;
+    const now = Date.now();
+    if (now - this.lastInterstitialAt < 45000) return;
+    this.lastInterstitialAt = now;
+    try {
+      await Promise.race([
+        sdk.showAd({
+          type: 'interstitial',
+          name: `vf-survival-${placement}`,
+        }),
+        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+      ]);
+    } catch {
+      // ignore ad frequency cap / network errors
     }
   }
 

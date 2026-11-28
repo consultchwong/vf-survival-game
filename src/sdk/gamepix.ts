@@ -1,4 +1,5 @@
 import {
+  AdPlacementKind,
   PortalAdapter,
   RewardedAdCallbacks,
   safeStorageGet,
@@ -25,6 +26,7 @@ export class GamePixAdapter implements PortalAdapter {
   private loadedSignaled = false;
   private adRequestInFlight = false;
   private lastSubmittedScore = 0;
+  private lastInterstitialAt = 0;
 
   public async init(): Promise<void> {
     // GamePix SDK loads via <script src="https://integration.gamepix.com/sdk/v3/gamepix.sdk.js">
@@ -63,14 +65,16 @@ export class GamePixAdapter implements PortalAdapter {
   }
 
   public requestRewardedAd(
+    _placement: AdPlacementKind,
     onReward: () => void,
     onFallbackModal: () => void,
     callbacks?: RewardedAdCallbacks
   ): void {
     if (this.adRequestInFlight) return;
-    const { onStart, onError, onDone } = callbacks ?? {};
+    const { onStart, onDismissed, onDone } = callbacks ?? {};
     const sdk = typeof window !== 'undefined' ? window.GamePix : undefined;
     if (!sdk || typeof sdk.rewardAd !== 'function') {
+      onDone?.();
       onFallbackModal();
       return;
     }
@@ -85,7 +89,7 @@ export class GamePixAdapter implements PortalAdapter {
         if (res?.success) {
           onReward();
         } else {
-          onError?.('dismissed');
+          onDismissed?.();
         }
         onDone?.();
       })
@@ -94,6 +98,23 @@ export class GamePixAdapter implements PortalAdapter {
         onDone?.();
         onFallbackModal();
       });
+  }
+
+  public async showInterstitialAd(_placement: 'stage_clear' | 'game_over'): Promise<void> {
+    this.loadingFinished();
+    const sdk = typeof window !== 'undefined' ? window.GamePix : undefined;
+    if (!sdk || typeof sdk.interstitialAd !== 'function') return;
+    const now = Date.now();
+    if (now - this.lastInterstitialAt < 45000) return;
+    this.lastInterstitialAt = now;
+    try {
+      await Promise.race([
+        sdk.interstitialAd(),
+        new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+      ]);
+    } catch {
+      // ignore
+    }
   }
 
   public async submitScore(score: number): Promise<void> {

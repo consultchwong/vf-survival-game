@@ -35,6 +35,12 @@ jobs:
         run: npm test
 
       - name: Build generic static bundle (GitHub Pages / Standalone)
+        env:
+          VITE_ADSENSE_CLIENT_ID: ${{ vars.VITE_ADSENSE_CLIENT_ID || secrets.VITE_ADSENSE_CLIENT_ID }}
+          VITE_ADSENSE_TEST_MODE: ${{ vars.VITE_ADSENSE_TEST_MODE }}
+          VITE_AD_DIRECT_URL: ${{ vars.VITE_AD_DIRECT_URL || secrets.VITE_AD_DIRECT_URL }}
+          VITE_AD_SPONSOR_NAME: ${{ vars.VITE_AD_SPONSOR_NAME }}
+          VITE_AD_CTA_LABEL: ${{ vars.VITE_AD_CTA_LABEL }}
         run: npm run build
 
       - name: Package game-portal-release.zip (Zero external SDK)

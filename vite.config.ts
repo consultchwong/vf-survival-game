@@ -6,6 +6,12 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   const portal = (process.env.VITE_PORTAL || '').trim().toLowerCase();
+  const rawAdsenseId = (process.env.VITE_ADSENSE_CLIENT_ID || '').trim();
+  const adsenseClientId = /^ca-pub-[0-9]{8,22}$/i.test(rawAdsenseId) ? rawAdsenseId : '';
+  const adsenseTestAttr =
+    (process.env.VITE_ADSENSE_TEST_MODE || '').trim().toLowerCase() === 'true'
+      ? ' data-adbreak-test="on"'
+      : '';
   return {
     base: './',
     plugins: [
@@ -27,6 +33,10 @@ export default defineConfig(() => {
               sdkTag = '    <script src="https://integration.gamepix.com/sdk/v3/gamepix.sdk.js"></script>\n';
             } else if (portal === 'yandex') {
               sdkTag = '    <script src="/sdk.js"></script>\n';
+            } else if (adsenseClientId) {
+              sdkTag =
+                `    <script async${adsenseTestAttr} data-ad-frequency-hint="45s" src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${adsenseClientId}" crossorigin="anonymous"></script>\n` +
+                `    <script>window.adsbygoogle=window.adsbygoogle||[];var adBreak=adConfig=function(o){adsbygoogle.push(o);};</script>\n`;
             }
             if (!sdkTag) return html;
             return html.replace('</head>', `${sdkTag}  </head>`);

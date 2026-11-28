@@ -104,6 +104,9 @@ export interface LocaleBundle {
   adReadyToClaim: string;
   adClaimBtn: string;
   adCancelBtn: string;
+  adVisitSponsorBtn: string;
+  adDismissedNotice: string;
+  adUnavailableNotice: string;
   adCreditsTitle: (cr: number) => string;
   adCreditsDesc: string;
   adOverdriveTitle: string;
@@ -247,6 +250,9 @@ const EN_BUNDLE: LocaleBundle = {
   adReadyToClaim: 'READY',
   adClaimBtn: 'CLAIM',
   adCancelBtn: 'CANCEL',
+  adVisitSponsorBtn: 'VISIT SPONSOR',
+  adDismissedNotice: 'Ad closed early — reward not granted',
+  adUnavailableNotice: 'Ad unavailable right now',
   adCreditsTitle: (cr) => `+${cr} CR`,
   adCreditsDesc: 'SUPPLY DROP',
   adOverdriveTitle: 'OVERDRIVE',
@@ -390,6 +396,9 @@ const ZH_TW_BUNDLE: LocaleBundle = {
   adReadyToClaim: '完成',
   adClaimBtn: '領取',
   adCancelBtn: '取消',
+  adVisitSponsorBtn: '前往廣告贊助',
+  adDismissedNotice: '廣告未完整觀看，未發放獎勵',
+  adUnavailableNotice: '目前暫無可用廣告',
   adCreditsTitle: (cr) => `+${cr} CR`,
   adCreditsDesc: '補給空投',
   adOverdriveTitle: '機體超限',
@@ -533,6 +542,9 @@ const JA_BUNDLE: LocaleBundle = {
   adReadyToClaim: '完了',
   adClaimBtn: '受取',
   adCancelBtn: '取消',
+  adVisitSponsorBtn: 'スポンサーを開く',
+  adDismissedNotice: '広告が途中で閉じられました',
+  adUnavailableNotice: '現在広告を利用できません',
   adCreditsTitle: (cr) => `+${cr} CR`,
   adCreditsDesc: '支援物資投下',
   adOverdriveTitle: 'オーバードライブ',

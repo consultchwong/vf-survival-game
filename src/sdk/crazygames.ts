@@ -1,4 +1,5 @@
 import {
+  AdPlacementKind,
   PortalAdapter,
   RewardedAdCallbacks,
   safeStorageGet,
@@ -74,11 +75,13 @@ export class CrazyGamesAdapter implements PortalAdapter {
   public readonly portalId = 'crazygames' as const;
   private sdkInitPromise: Promise<boolean> | null = null;
   private sdkReady = false;
+  private isCrazyGamesEnv = false;
   private pendingGameplayState: 'start' | 'stop' | null = null;
   private adRequestInFlight = false;
   private readonly leaderboardKey: string;
   private lastSubmittedScore = 0;
   private lastScoreSubmitAt = 0;
+  private lastInterstitialAt = 0;
 
   constructor() {
     const env = (import.meta.env ?? {}) as Record<string, string | undefined>;
@@ -97,9 +100,11 @@ export class CrazyGamesAdapter implements PortalAdapter {
         .then(() => {
           if (sdk.environment === 'disabled') {
             this.sdkReady = false;
+            this.isCrazyGamesEnv = false;
             return false;
           }
           this.sdkReady = true;
+          this.isCrazyGamesEnv = sdk.environment === 'crazygames';
           if (this.pendingGameplayState === 'start') {
             this.gameplayStart();
           } else if (this.pendingGameplayState === 'stop') {
@@ -110,6 +115,7 @@ export class CrazyGamesAdapter implements PortalAdapter {
         })
         .catch(() => {
           this.sdkReady = false;
+          this.isCrazyGamesEnv = false;
           this.sdkInitPromise = null;
           return false;
         });
@@ -161,12 +167,11 @@ export class CrazyGamesAdapter implements PortalAdapter {
 
   public hasNativeRewardedAd(): boolean {
     const sdk = typeof window !== 'undefined' ? window.CrazyGames?.SDK : undefined;
-    return Boolean(
-      this.sdkReady && sdk && sdk.environment !== 'disabled' && typeof sdk.ad?.requestAd === 'function'
-    );
+    return Boolean(sdk && sdk.environment !== 'disabled' && typeof sdk.ad?.requestAd === 'function');
   }
 
   public requestRewardedAd(
+    _placement: AdPlacementKind,
     onReward: () => void,
     onFallbackModal: () => void,
     callbacks?: RewardedAdCallbacks
@@ -199,8 +204,15 @@ export class CrazyGamesAdapter implements PortalAdapter {
           settled = true;
           this.adRequestInFlight = false;
           this.gameplayStart();
-          if (granted) onReward();
-          else if (reason) onError?.(reason);
+          if (granted) {
+            onReward();
+          } else if (!this.isCrazyGamesEnv && reason === 'unfilled') {
+            onDone?.();
+            onFallbackModal();
+            return;
+          } else if (reason) {
+            onError?.(reason);
+          }
           onDone?.();
         };
         try {
@@ -210,22 +222,54 @@ export class CrazyGamesAdapter implements PortalAdapter {
             },
             adFinished: () => finishAd(true),
             adError: (err, data) => {
-              const reason =
-                typeof data === 'string'
-                  ? data
-                  : typeof err === 'string'
-                    ? err
-                    : 'unfilled';
+              const reason = extractAdErrorReason(err, data);
               finishAd(false, reason);
             },
           });
-        } catch {
-          finishAd(false, 'error');
+        } catch (err) {
+          finishAd(false, extractAdErrorReason(err));
         }
         return;
       }
     }
+    onDone?.();
     onFallbackModal();
+  }
+
+  public async showInterstitialAd(_placement: 'stage_clear' | 'game_over'): Promise<void> {
+    if (!this.sdkReady) return;
+    const requestAd = window.CrazyGames?.SDK?.ad?.requestAd;
+    if (typeof requestAd !== 'function') return;
+    const now = Date.now();
+    if (now - this.lastInterstitialAt < 45000) return;
+    this.lastInterstitialAt = now;
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        this.gameplayStart();
+        resolve();
+      };
+      const timer = setTimeout(done, 5000);
+      try {
+        this.gameplayStop();
+        requestAd('midgame', {
+          adStarted: () => this.gameplayStop(),
+          adFinished: () => {
+            clearTimeout(timer);
+            done();
+          },
+          adError: () => {
+            clearTimeout(timer);
+            done();
+          },
+        });
+      } catch {
+        clearTimeout(timer);
+        done();
+      }
+    });
   }
 
   public async submitScore(score: number, isRunEnd = false): Promise<void> {
@@ -270,4 +314,17 @@ export class CrazyGamesAdapter implements PortalAdapter {
     }
     return safeStorageGet(key);
   }
+}
+
+function extractAdErrorReason(err: unknown, data?: unknown): string {
+  for (const candidate of [data, err]) {
+    if (typeof candidate === 'string' && candidate.trim()) return candidate;
+    if (candidate && typeof candidate === 'object') {
+      const obj = candidate as Record<string, unknown>;
+      if (typeof obj.code === 'string' && obj.code) return obj.code;
+      if (typeof obj.reason === 'string' && obj.reason) return obj.reason;
+      if (typeof obj.message === 'string' && obj.message) return obj.message;
+    }
+  }
+  return 'unfilled';
 }

@@ -78,9 +78,9 @@ npm test
 
 Each portal build writes to its own output directory, uses relative `./` asset paths, and injects **only** that platform's official SDK `<script>` via `vite.config.ts`:
 
-| Command | Output Dir | Portal Target | Injected SDK Script |
+| Command | Output Dir | Portal Target | Injected SDK / Monetization |
 | :--- | :--- | :--- | :--- |
-| `npm run build` | `dist/` | GitHub Pages / Standalone | None (zero external SDK) |
+| `npm run build` | `dist/` | GitHub Pages / Standalone | Google AdSense H5 Games (`VITE_ADSENSE_CLIENT_ID`) + Direct Ad Link (`VITE_AD_DIRECT_URL`) |
 | `npm run build:crazygames` | `dist-cg/` | CrazyGames (SDK v3) | `https://sdk.crazygames.com/crazygames-sdk-v3.js` |
 | `npm run build:bountyboard` | `dist-bb/` | BountyBoard Arcade | `https://www.bountyboard.gg/arcade-sdk/v1.js` |
 | `npm run build:y8` | `dist-y8/` | Y8 Games (Minimal SDK v2) | `https://cdn.y8.com/minimal-sdk/2-0/y8.min.js` |
@@ -89,30 +89,35 @@ Each portal build writes to its own output directory, uses relative `./` asset p
 
 ---
 
-## 4. Multi-Portal CI/CD & Deployment (`.github/workflows/game-release.yml`)
+## 4. Multi-Portal CI/CD, Monetization & Deployment (`.github/workflows/game-release.yml`)
+
+All five rewarded "View Ad" placements (**+350 Credits**, **Overdrive +15%**, **Overcharge +25%**, **VF-1J / VF-19 Swap Unlock**, and **100% Sortie Revive**) plus optional Game Over retry interstitials route automatically through the active platform's native monetization SDK, pause Web Audio cleanly during ad playback, block early-dismissal reward exploits, and fall back to the supply modal only when native ad fill is absent.
 
 Pushing to `main` / `master` (or manually triggering **Build Game Release & Deploy** in the GitHub **Actions** tab) runs `npm run lint`, executes `npm test`, builds all 6 platform bundles, and uploads ready-to-submit ZIP artifacts:
 
 1. **GitHub Pages (`dist/` + `game-portal-release.zip`)**
    - In GitHub repository **Settings -> Pages**, set **Build and deployment -> Source** to **GitHub Actions**.
    - The `check_pages` step auto-detects Pages workflow mode; if enabled, `deploy-pages` publishes `dist/` automatically to `https://<owner>.github.io/<repo>/`. If not enabled yet, `deploy-pages` is safely skipped while all 6 ZIP artifacts still build cleanly.
+   - **Real Ad Linkage for GitHub Pages (Variables / Secrets):**
+     - **Google AdSense H5 Games Ads (`adBreak` / `adConfig`):** Set `VITE_ADSENSE_CLIENT_ID` (e.g. `ca-pub-xxxxxxxxxxxxxxxx`) to inject `adsbygoogle.js` and serve real Google rewarded video & retry interstitial ads. Set `VITE_ADSENSE_TEST_MODE=true` during QA testing.
+     - **Direct Sponsor / Ad Network Link:** Set `VITE_AD_DIRECT_URL` (strictly `https://` or `http://`), plus optional `VITE_AD_SPONSOR_NAME` and `VITE_AD_CTA_LABEL`, to display a real clickable sponsor link button inside the Supply Drop View-Ad modal when AdSense fill is unavailable or unconfigured.
 2. **CrazyGames (`crazygames-release.zip`)**
-   - Integrates `CrazyGames.SDK` v3 (`init`, `gameplayStart`, `gameplayStop`, `happytime`, `ad.requestAd('rewarded')`, and AES-GCM encrypted `user.submitScore`).
+   - Integrates `CrazyGames.SDK` v3 (`init`, `gameplayStart`, `gameplayStop`, `happytime`, `ad.requestAd('rewarded' | 'midgame')`, and AES-GCM encrypted `user.submitScore`).
    - Optional repository secrets:
      - `VITE_CG_LEADERBOARD_KEY`: Base64 encryption key from CrazyGames Developer Portal for encrypted score submission.
      - `CRAZYGAMES_TOKEN`: Enables automatic CLI upload via `@crazygames/sdk-cli`; otherwise download `crazygames-release.zip` and upload manually in the CrazyGames portal.
 3. **BountyBoard (`bountyboard-release.zip`)**
-   - Integrates `window.BBArcade` (`init`, `gameLoadingFinished`, `gameplayStart`/`gameplayStop`, `prepareRewardedAd` + synchronous `show()` with `rewardedAd()` fallback, `submitScore`/`gameOver`, and storage shim).
+   - Integrates `window.BBArcade` (`init`, `gameLoadingFinished`, `gameplayStart`/`gameplayStop`, placement-tagged `prepareRewardedAd` + synchronous `show()` with `rewardedAd()` fallback, `submitScore`/`gameOver`, and storage shim).
 4. **Y8 Games (`y8-release.zip`)**
-   - Integrates Y8 Minimal SDK v2 (`init`, `showAd({ type: 'reward' })`, `saveLeaderboardScore`).
+   - Integrates Y8 Minimal SDK v2 (`init`, placement-tagged `showAd({ type: 'reward' | 'interstitial' })`, `saveLeaderboardScore`).
    - Configure repository variables/secrets:
      - `VITE_Y8_APP_ID`: Your Y8 Application ID.
      - `VITE_Y8_LEADERBOARD_TABLE` (optional): Leaderboard table name (defaults to `Leaderboard`).
 5. **GamePix (`gamepix-release.zip`)**
-   - Integrates `window.GamePix` (`loaded()`, `rewardAd()`, `updateScore()`, `happyMoment()`).
+   - Integrates `window.GamePix` (`loaded()`, `rewardAd()`, `interstitialAd()`, `updateScore()`, `happyMoment()`).
    - Download `gamepix-release.zip` and upload directly in the GamePix Developer Dashboard (or host via GitHub Pages).
 6. **Yandex Games (`yandex-release.zip`)**
-   - Integrates `YaGames.init()` (`features.LoadingAPI.ready()`, `features.GameplayAPI.start()`/`stop()`, `adv.showRewardedVideo()`, and optional `getLeaderboards().setLeaderboardScore()`).
+   - Integrates `YaGames.init()` (`features.LoadingAPI.ready()`, `features.GameplayAPI.start()`/`stop()`, `adv.showRewardedVideo()`, `adv.showFullscreenAdv()`, and optional `getLeaderboards().setLeaderboardScore()`).
    - Optional repository variable:
      - `VITE_YANDEX_LEADERBOARD` (optional): Technical leaderboard name (defaults to `highscore`).
 

@@ -1,4 +1,5 @@
 import {
+  AdPlacementKind,
   PortalAdapter,
   RewardedAdCallbacks,
   safeStorageGet,
@@ -71,7 +72,7 @@ export class BountyBoardAdapter implements PortalAdapter {
       } catch {
         // Ignore offline/local init errors
       }
-      void this.prepareNextAd();
+      void this.prepareNextAd('credits');
     })();
     return this.initPromise;
   }
@@ -102,7 +103,7 @@ export class BountyBoardAdapter implements PortalAdapter {
 
   public happytime(): void {}
 
-  private async prepareNextAd(): Promise<void> {
+  private async prepareNextAd(placement: AdPlacementKind): Promise<void> {
     const sdk = typeof window !== 'undefined' ? window.BBArcade : undefined;
     if (!sdk || typeof sdk.prepareRewardedAd !== 'function') return;
     if (this.preparingAd || this.preparedAd) return;
@@ -112,8 +113,8 @@ export class BountyBoardAdapter implements PortalAdapter {
         await sdk.preloadRewardedAds({ preload: true }).catch(() => false);
       }
       const res = await sdk.prepareRewardedAd({
-        placement: 'vfsurvival_reward',
-        reward: 'sortie_supply',
+        placement: `vf_survival_${placement}`,
+        reward: placement,
         loadTimeoutMs: 8000,
       });
       if (res && res.status === 'ready' && typeof res.show === 'function') {
@@ -134,14 +135,16 @@ export class BountyBoardAdapter implements PortalAdapter {
   }
 
   public requestRewardedAd(
+    placement: AdPlacementKind,
     onReward: () => void,
     onFallbackModal: () => void,
     callbacks?: RewardedAdCallbacks
   ): void {
     if (this.adRequestInFlight) return;
-    const { onStart, onError, onDone } = callbacks ?? {};
+    const { onStart, onDismissed, onError, onDone } = callbacks ?? {};
     const sdk = typeof window !== 'undefined' ? window.BBArcade : undefined;
     if (!sdk) {
+      onDone?.();
       onFallbackModal();
       return;
     }
@@ -159,23 +162,25 @@ export class BountyBoardAdapter implements PortalAdapter {
           this.gameplayStart();
           if (res?.status === 'viewed') {
             onReward();
+          } else if (res?.status === 'dismissed') {
+            onDismissed?.();
           } else if (res?.status === 'unsupported') {
             onDone?.();
             onFallbackModal();
-            void this.prepareNextAd();
+            void this.prepareNextAd(placement);
             return;
-          } else if (res?.status !== 'dismissed') {
+          } else {
             onError?.(res?.status || 'unavailable');
           }
           onDone?.();
-          void this.prepareNextAd();
+          void this.prepareNextAd(placement);
         })
         .catch(() => {
           this.adRequestInFlight = false;
           this.gameplayStart();
           onError?.('error');
           onDone?.();
-          void this.prepareNextAd();
+          void this.prepareNextAd(placement);
         });
       return;
     }
@@ -192,22 +197,24 @@ export class BountyBoardAdapter implements PortalAdapter {
         this.gameplayStart();
         if (status === 'viewed') {
           onReward();
+        } else if (status === 'dismissed') {
+          onDismissed?.();
         } else if (status === 'unsupported') {
           onDone?.();
           onFallbackModal();
-          void this.prepareNextAd();
+          void this.prepareNextAd(placement);
           return;
-        } else if (status !== 'dismissed') {
+        } else {
           onError?.(status);
         }
         onDone?.();
-        void this.prepareNextAd();
+        void this.prepareNextAd(placement);
       };
       try {
         sdk
           .rewardedAd({
-            placement: 'vfsurvival_reward',
-            reward: 'sortie_supply',
+            placement: `vf_survival_${placement}`,
+            reward: placement,
             loadTimeoutMs: 6000,
             beforeReward: (showAd) => {
               try {
@@ -229,8 +236,11 @@ export class BountyBoardAdapter implements PortalAdapter {
       return;
     }
 
+    onDone?.();
     onFallbackModal();
   }
+
+  public async showInterstitialAd(_placement: 'stage_clear' | 'game_over'): Promise<void> {}
 
   public async submitScore(score: number, isRunEnd = false): Promise<void> {
     const sdk = typeof window !== 'undefined' ? window.BBArcade : undefined;

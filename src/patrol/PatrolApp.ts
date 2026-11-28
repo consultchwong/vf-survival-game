@@ -64,6 +64,7 @@ import {
 } from './types';
 import { WorldRenderer } from './worldRenderer';
 import { portalSdk } from '../sdk/platform';
+import { getDirectAdLinkConfig } from '../sdk/types';
 
 const MAX_PARTICLES = 1150;
 const BEST_SCORE_KEY = 'patrol_macross_best_score';
@@ -310,10 +311,15 @@ export class PatrolGame {
   private adVisualEl!: HTMLElement;
   private adTitleEl!: HTMLElement;
   private adDescEl!: HTMLElement;
+  private adSponsorBoxEl!: HTMLElement;
+  private adSponsorNameEl!: HTMLElement;
+  private adDirectLinkEl!: HTMLAnchorElement;
   private adTimerEl!: HTMLElement;
   private adFillEl!: HTMLElement;
   private adClaimBtnEl!: HTMLButtonElement;
   private adCancelBtnEl!: HTMLButtonElement;
+  private adNoticeToastEl!: HTMLElement;
+  private adNoticeTimer = 0;
   private pendingAdReward: AdRewardKind | null = null;
   private adRemainingSec = 0;
   private adStartedAtMs = 0;
@@ -366,6 +372,7 @@ export class PatrolGame {
     };
 
     document.body.dataset.portal = portalSdk.portalId;
+    portalSdk.setSoundEnabled?.(this.soundOn);
     void portalSdk.init();
     this.buildUiOverlays();
     this.bindEvents();
@@ -1104,11 +1111,11 @@ export class PatrolGame {
     this.goHangarBtnEl = this.gameOverOverlay.querySelector('[data-go-hangar]') as HTMLButtonElement;
     this.goHangarLabelEl = this.goHangarBtnEl.querySelector('[data-go-hangar-label]')!;
     this.goReviveBtnEl.addEventListener('click', () => this.openAdModal('revive'));
-    this.goRetryBtnEl.addEventListener('click', () => void this.startSortie());
+    this.goRetryBtnEl.addEventListener('click', () => void this.retryFromGameOver());
     this.goHangarBtnEl.addEventListener('click', () => void this.returnToHangar());
     this.root.appendChild(this.gameOverOverlay);
 
-    // 7. Sponsor Rewarded Ad Modal
+    // 7. Sponsor / Portal Fallback Rewarded Ad Modal
     this.adModalOverlay = document.createElement('div');
     this.adModalOverlay.className =
       'absolute inset-0 z-50 flex items-center justify-center bg-[#0a0912]/90 px-4 hidden';
@@ -1121,6 +1128,16 @@ export class PatrolGame {
         <div data-ad-visual class="w-full flex justify-center"></div>
         <h3 data-ad-title class="font-display text-lg text-[#fff2cc]"></h3>
         <p data-ad-desc class="font-mono-ui text-xs text-[#d6cadb]"></p>
+        <div data-ad-sponsor-box class="w-full hidden flex-col items-center gap-1.5 bg-[#0f0c18] border border-[#38f2ff]/60 px-3 py-2">
+          <span data-ad-sponsor-name class="font-mono-ui text-[10px] tracking-wider text-[#9ad9e8] uppercase"></span>
+          <a
+            data-ad-direct-link
+            href="#"
+            target="_blank"
+            rel="noopener noreferrer sponsored"
+            class="inline-flex items-center justify-center gap-1.5 w-full py-1.5 px-3 bg-[#152f3d] border border-[#38f2ff] text-[#dff5ff] font-display text-[11px] hover:bg-[#1e4356] transition-colors"
+          >${L.adVisitSponsorBtn} ↗</a>
+        </div>
         <div class="w-full h-3 bg-[#0a0910] border border-[#493f57] p-0.5">
           <div data-ad-fill class="h-full bg-[#ffba42] transition-[width] duration-100" style="width:0%"></div>
         </div>
@@ -1148,6 +1165,9 @@ export class PatrolGame {
     this.adVisualEl = this.adModalOverlay.querySelector('[data-ad-visual]')!;
     this.adTitleEl = this.adModalOverlay.querySelector('[data-ad-title]')!;
     this.adDescEl = this.adModalOverlay.querySelector('[data-ad-desc]')!;
+    this.adSponsorBoxEl = this.adModalOverlay.querySelector('[data-ad-sponsor-box]')!;
+    this.adSponsorNameEl = this.adModalOverlay.querySelector('[data-ad-sponsor-name]')!;
+    this.adDirectLinkEl = this.adModalOverlay.querySelector('[data-ad-direct-link]') as HTMLAnchorElement;
     this.adTimerEl = this.adModalOverlay.querySelector('[data-ad-timer]')!;
     this.adFillEl = this.adModalOverlay.querySelector('[data-ad-fill]')!;
     this.adClaimBtnEl = this.adModalOverlay.querySelector('[data-ad-claim]') as HTMLButtonElement;
@@ -1155,6 +1175,12 @@ export class PatrolGame {
     this.adClaimBtnEl.addEventListener('click', () => this.claimAdReward());
     this.adCancelBtnEl.addEventListener('click', () => this.closeAdModal());
     this.root.appendChild(this.adModalOverlay);
+
+    // Non-blocking ad status toast
+    this.adNoticeToastEl = document.createElement('div');
+    this.adNoticeToastEl.className =
+      'pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-50 bg-[#191526]/95 border border-[#ffba42] px-4 py-1.5 font-mono-ui text-xs text-[#fff2cc] hidden';
+    this.root.appendChild(this.adNoticeToastEl);
 
     // 8. Touch Controls Layer
     this.touchLayerEl = document.createElement('div');
@@ -1480,6 +1506,18 @@ export class PatrolGame {
       this.adDescEl.textContent = L.adReviveDesc;
     }
 
+    const sponsorCfg = getDirectAdLinkConfig();
+    if (sponsorCfg) {
+      this.adSponsorBoxEl.classList.remove('hidden');
+      this.adSponsorBoxEl.classList.add('flex');
+      this.adSponsorNameEl.textContent = sponsorCfg.sponsorName;
+      this.adDirectLinkEl.href = sponsorCfg.url;
+      this.adDirectLinkEl.textContent = `${sponsorCfg.ctaLabel || L.adVisitSponsorBtn} ↗`;
+    } else {
+      this.adSponsorBoxEl.classList.add('hidden');
+      this.adSponsorBoxEl.classList.remove('flex');
+    }
+
     if (this.adRemainingSec <= 0) {
       this.adTimerEl.textContent = L.adReadyToClaim;
       this.adClaimBtnEl.disabled = false;
@@ -1489,6 +1527,16 @@ export class PatrolGame {
       this.adClaimBtnEl.disabled = true;
       this.adClaimBtnEl.textContent = L.adConnecting;
     }
+  }
+
+  private showAdNotice(msg: string): void {
+    this.adNoticeToastEl.textContent = msg;
+    this.adNoticeToastEl.classList.remove('hidden');
+    if (this.adNoticeTimer) window.clearTimeout(this.adNoticeTimer);
+    this.adNoticeTimer = window.setTimeout(() => {
+      this.adNoticeToastEl.classList.add('hidden');
+      this.adNoticeTimer = 0;
+    }, 2800);
   }
 
   private openAdModal(kind: AdRewardKind): void {
@@ -1503,21 +1551,19 @@ export class PatrolGame {
       if (this.lastCreditAdClaimedAtMs > 0 && now - this.lastCreditAdClaimedAtMs < CREDIT_AD_COOLDOWN_MS) return;
     }
 
-    if (portalSdk.hasNativeRewardedAd()) {
-      this.audio.setAdPaused(true);
-      portalSdk.requestRewardedAd(
-        () => this.applyGrantedAdReward(kind, Date.now()),
-        () => this.openSimulatedAdModal(kind),
-        {
-          onDone: () => {
-            this.audio.setAdPaused(false);
-          },
-        }
-      );
-      return;
-    }
-
-    this.openSimulatedAdModal(kind);
+    this.audio.setAdPaused(true);
+    portalSdk.requestRewardedAd(
+      kind,
+      () => this.applyGrantedAdReward(kind, Date.now()),
+      () => this.openSimulatedAdModal(kind),
+      {
+        onDismissed: () => this.showAdNotice(this.L().adDismissedNotice),
+        onError: () => this.showAdNotice(this.L().adUnavailableNotice),
+        onDone: () => {
+          this.audio.setAdPaused(false);
+        },
+      }
+    );
   }
 
   private openSimulatedAdModal(kind: AdRewardKind): void {
@@ -1871,7 +1917,18 @@ export class PatrolGame {
 
   private toggleSound(): void {
     this.soundOn = this.audio.toggle();
+    portalSdk.setSoundEnabled?.(this.soundOn);
     this.soundBtnEl.textContent = this.L().soundLabel(this.soundOn);
+  }
+
+  private async retryFromGameOver(): Promise<void> {
+    this.audio.setAdPaused(true);
+    try {
+      await portalSdk.showInterstitialAd('game_over');
+    } finally {
+      this.audio.setAdPaused(false);
+    }
+    await this.startSortie();
   }
 
   private togglePause(): void {
@@ -2318,6 +2375,7 @@ export class PatrolGame {
   dispose(): void {
     cancelAnimationFrame(this.rafId);
     if (this.adTimerHandle) window.clearInterval(this.adTimerHandle);
+    if (this.adNoticeTimer) window.clearTimeout(this.adNoticeTimer);
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);

@@ -1,0 +1,39 @@
+@import "tailwindcss";
+
+:root {
+  --font-display: 'Silkscreen', 'Noto Sans TC', monospace;
+  --font-mono: 'JetBrains Mono', 'Noto Sans TC', monospace;
+  --font-sans: 'Noto Sans TC', system-ui, sans-serif;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: #14111c;
+  color: #f4eadc;
+  font-family: var(--font-sans);
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.pixel-canvas {
+  image-rendering: -moz-crisp-edges;
+  image-rendering: -webkit-crisp-edges;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-ui {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}

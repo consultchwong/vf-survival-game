@@ -1,0 +1,6 @@
+{
+  "name": "Patrol",
+  "description": "Macross-inspired transforming Valkyrie aerial combat survival game with raw WebGL2 pixel-art worlds and Canvas 2D cockpit.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -339,6 +339,10 @@ export function reviveWithAdReward(state: SurvivalState): void {
   state.invulnTimer = 3.0;
   state.damageFlash = 0;
   state.enemyProjectiles = [];
+  for (const e of state.enemies) {
+    e.hasAttackToken = false;
+    e.telegraphTimer = 0;
+  }
 }
 
 export function buildWaveQueue(wave: number, stageNum = 1): EnemyKind[] {
@@ -1767,11 +1771,31 @@ function stepEnemyMovement(
 }
 
 function fireEnemyAttack(state: SurvivalState, e: EnemyUnit): void {
-  const dir = normalizeVec3(subVec3(state.pos, e.pos));
-  const right = normalizeVec3(crossVec3(dir, { x: 0, y: 1, z: 0 }));
   const tier = Math.max(0, (state.stageNum - 1) * 2 + (state.wave - 1));
   const pSpdBonus = Math.min(65, tier * 6.5);
   const dmgBonus = Math.floor(tier / 3);
+  const baseProjSpd =
+    e.kind === 'dreadnought'
+      ? 175
+      : e.kind === 'cruiser'
+        ? 165
+        : e.kind === 'artillery'
+          ? 155
+          : e.kind === 'nosjad'
+            ? 185
+            : 175;
+  const projSpeed = baseProjSpd + pSpdBonus;
+  const distToPlayer = Math.hypot(state.pos.x - e.pos.x, state.pos.y - e.pos.y, state.pos.z - e.pos.z);
+  const leadFactor = clamp(0.22 + tier * 0.014, 0.22, 0.34);
+  const travelT = clamp(distToPlayer / projSpeed, 0, 1.4) * leadFactor;
+  const pBasis = computeAircraftBasis(state.yaw, state.pitch, 0);
+  const aimedPos = {
+    x: state.pos.x + pBasis.forward.x * state.speed * travelT,
+    y: state.pos.y + pBasis.forward.y * state.speed * travelT,
+    z: state.pos.z + pBasis.forward.z * state.speed * travelT,
+  };
+  const dir = normalizeVec3(subVec3(aimedPos, e.pos));
+  const right = normalizeVec3(crossVec3(dir, { x: 0, y: 1, z: 0 }));
 
   if (e.kind === 'dreadnought') {
     // 6-way heavy broadside plasma fan

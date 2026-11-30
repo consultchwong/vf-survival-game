@@ -96,10 +96,20 @@ export class StandaloneAdapter implements PortalAdapter {
     let settled = false;
     let viewed = false;
     let dismissed = false;
+    let adShowing = false;
+    let rewardWaitTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearWaitTimer = () => {
+      if (rewardWaitTimer !== null) {
+        clearTimeout(rewardWaitTimer);
+        rewardWaitTimer = null;
+      }
+    };
 
     const finish = (outcome: 'reward' | 'dismissed' | 'fallback') => {
       if (settled) return;
       settled = true;
+      clearWaitTimer();
       this.adRequestInFlight = false;
       if (outcome === 'reward') {
         onReward();
@@ -108,19 +118,29 @@ export class StandaloneAdapter implements PortalAdapter {
         onDismissed?.();
         onDone?.();
       } else {
-        onDone?.();
         onFallbackModal();
       }
     };
+
+    // If AdSense script is blocked or stubbed without adBreakDone, fall back cleanly instead of locking UI
+    rewardWaitTimer = setTimeout(() => {
+      if (!adShowing && !settled) {
+        finish('fallback');
+      }
+    }, 1500);
 
     try {
       adBreakFn({
         type: 'reward',
         name: `vf_survival_${placement}`,
         beforeAd: () => {
+          adShowing = true;
+          clearWaitTimer();
           onStart?.();
         },
         beforeReward: (showAdFn) => {
+          adShowing = true;
+          clearWaitTimer();
           try {
             showAdFn();
           } catch {
@@ -136,9 +156,10 @@ export class StandaloneAdapter implements PortalAdapter {
           finish('dismissed');
         },
         afterAd: () => {
-          onDone?.();
+          if (settled) onDone?.();
         },
         adBreakDone: (info) => {
+          clearWaitTimer();
           if (settled) return;
           if (viewed || info?.breakStatus === 'viewed') {
             finish('reward');

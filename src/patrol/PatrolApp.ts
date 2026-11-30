@@ -190,6 +190,7 @@ export class PatrolGame {
   private heldKeys = new Set<string>();
   private mouseFireDown = false;
   private isGeneratingStage = false;
+  private queuedTransformCount = 0;
 
   private input: SurvivalInput = {
     climb: 0,
@@ -321,8 +322,11 @@ export class PatrolGame {
   private adNoticeToastEl!: HTMLElement;
   private adNoticeTimer = 0;
   private pendingAdReward: AdRewardKind | null = null;
+  private pendingSwapTarget: ValkyrieId | null = null;
+  private adLookupInFlight = false;
   private adRemainingSec = 0;
   private adStartedAtMs = 0;
+  private adStartedAtPerfMs = 0;
   private adTimerHandle = 0;
 
   private touchLayerEl!: HTMLElement;
@@ -375,6 +379,10 @@ export class PatrolGame {
     portalSdk.setSoundEnabled?.(this.soundOn);
     void portalSdk.init();
     this.buildUiOverlays();
+    if (params.get('clean') === '1') {
+      this.titleOverlay.classList.add('opacity-0');
+      this.hudOverlay.classList.add('opacity-0');
+    }
     this.bindEvents();
     this.applyInternalResolution();
     this.setScreenState('loading');
@@ -591,7 +599,7 @@ export class PatrolGame {
     // 2. Graphic Hangar Title Screen (Open center viewport for 10s Canyon Knife-Edge Intro!)
     this.titleOverlay = document.createElement('div');
     this.titleOverlay.className =
-      'absolute inset-0 z-30 flex flex-col items-center justify-between py-3 sm:py-4 px-3 sm:px-6 pointer-events-none hidden overflow-y-auto';
+      'absolute inset-0 z-30 flex flex-col items-center justify-between py-3 sm:py-4 px-3 sm:px-6 pointer-events-none hidden overflow-y-auto touch-pan-y';
 
     const valkCardsHtml = (Object.keys(VALKYRIE_SPECS) as ValkyrieId[])
       .map((id) => {
@@ -936,7 +944,7 @@ export class PatrolGame {
     // 4. Stage Clear Modal (Unlock & Swap Valkyrie via AD -> Endless Next Stage!)
     this.stageClearOverlay = document.createElement('div');
     this.stageClearOverlay.className =
-      'absolute inset-0 z-30 flex items-center justify-center bg-[#14111c]/86 px-4 hidden';
+      'absolute inset-0 z-30 flex items-center justify-center bg-[#14111c]/86 px-4 py-4 overflow-y-auto touch-pan-y hidden';
     const scCardsHtml = (Object.keys(VALKYRIE_SPECS) as ValkyrieId[])
       .map((id) => {
         const v = VALKYRIE_SPECS[id];
@@ -966,7 +974,7 @@ export class PatrolGame {
       .join('');
 
     this.stageClearOverlay.innerHTML = `
-      <div class="w-full max-w-2xl bg-[#191526] border-2 border-[#6df07c] p-5 flex flex-col items-center gap-3.5 text-center">
+      <div class="my-auto w-full max-w-2xl bg-[#191526] border-2 border-[#6df07c] p-5 flex flex-col items-center gap-3.5 text-center">
         <div class="flex items-center gap-2.5">
           ${UI_ICONS.trophy}
           <h2 data-sc-title class="font-display text-2xl text-[#6df07c] tracking-wider">${L.stageClearTitle(1)}</h2>
@@ -1024,11 +1032,15 @@ export class PatrolGame {
           this.renderer.setValkyrieModel(id);
           this.refreshStageClearUi();
         } else {
+          this.pendingSwapTarget = id;
           this.openAdModal('swap');
         }
       });
     });
-    this.scAdSwapBtnEl.addEventListener('click', () => this.openAdModal('swap'));
+    this.scAdSwapBtnEl.addEventListener('click', () => {
+      this.pendingSwapTarget = null;
+      this.openAdModal('swap');
+    });
     this.scNextBtnEl.addEventListener('click', () => void this.advanceStageSortie());
     this.scHangarBtnEl.addEventListener('click', () => void this.returnToHangar());
     this.root.appendChild(this.stageClearOverlay);
@@ -1036,9 +1048,9 @@ export class PatrolGame {
     // 5. Pause Modal
     this.pauseOverlay = document.createElement('div');
     this.pauseOverlay.className =
-      'absolute inset-0 z-30 flex items-center justify-center bg-[#14111c]/82 px-4 hidden';
+      'absolute inset-0 z-30 flex items-center justify-center bg-[#14111c]/82 px-4 py-4 overflow-y-auto touch-pan-y hidden';
     this.pauseOverlay.innerHTML = `
-      <div class="w-full max-w-sm bg-[#191526] border-2 border-[#f5bf78] p-5 flex flex-col items-center gap-3.5 text-center">
+      <div class="my-auto w-full max-w-sm bg-[#191526] border-2 border-[#f5bf78] p-5 flex flex-col items-center gap-3.5 text-center">
         <div class="flex items-center gap-2">
           ${UI_ICONS.pauseBadge}
           <h2 data-pause-title class="font-display text-2xl text-[#fff2cc] tracking-wider">${L.pauseTitle}</h2>
@@ -1077,9 +1089,9 @@ export class PatrolGame {
     // 6. Game Over Modal
     this.gameOverOverlay = document.createElement('div');
     this.gameOverOverlay.className =
-      'absolute inset-0 z-30 flex items-center justify-center bg-[#14111c]/85 px-4 hidden';
+      'absolute inset-0 z-30 flex items-center justify-center bg-[#14111c]/85 px-4 py-4 overflow-y-auto touch-pan-y hidden';
     this.gameOverOverlay.innerHTML = `
-      <div class="w-full max-w-sm bg-[#191526] border-2 border-[#ff5247] p-5 flex flex-col items-center gap-3.5 text-center">
+      <div class="my-auto w-full max-w-sm bg-[#191526] border-2 border-[#ff5247] p-5 flex flex-col items-center gap-3.5 text-center">
         <div class="flex items-center gap-2">
           ${UI_ICONS.downedBadge}
           <h2 data-go-title class="font-display text-2xl text-[#ff5247] tracking-wider">${L.gameOverTitle}</h2>
@@ -1110,17 +1122,26 @@ export class PatrolGame {
     this.goRetryLabelEl = this.goRetryBtnEl.querySelector('[data-go-retry-label]')!;
     this.goHangarBtnEl = this.gameOverOverlay.querySelector('[data-go-hangar]') as HTMLButtonElement;
     this.goHangarLabelEl = this.goHangarBtnEl.querySelector('[data-go-hangar-label]')!;
-    this.goReviveBtnEl.addEventListener('click', () => this.openAdModal('revive'));
-    this.goRetryBtnEl.addEventListener('click', () => void this.retryFromGameOver());
-    this.goHangarBtnEl.addEventListener('click', () => void this.returnToHangar());
+    this.goReviveBtnEl.addEventListener('click', () => {
+      this.goReviveBtnEl.blur();
+      this.openAdModal('revive');
+    });
+    this.goRetryBtnEl.addEventListener('click', () => {
+      this.goRetryBtnEl.blur();
+      void this.retryFromGameOver();
+    });
+    this.goHangarBtnEl.addEventListener('click', () => {
+      this.goHangarBtnEl.blur();
+      void this.returnToHangar();
+    });
     this.root.appendChild(this.gameOverOverlay);
 
     // 7. Sponsor / Portal Fallback Rewarded Ad Modal
     this.adModalOverlay = document.createElement('div');
     this.adModalOverlay.className =
-      'absolute inset-0 z-50 flex items-center justify-center bg-[#0a0912]/90 px-4 hidden';
+      'absolute inset-0 z-50 flex items-center justify-center bg-[#0a0912]/90 px-4 py-4 overflow-y-auto touch-pan-y hidden';
     this.adModalOverlay.innerHTML = `
-      <div class="w-full max-w-md bg-[#161322] border-2 border-[#ffba42] p-5 flex flex-col items-center gap-3 text-center">
+      <div class="my-auto w-full max-w-md bg-[#161322] border-2 border-[#ffba42] p-5 flex flex-col items-center gap-3 text-center">
         <div class="flex items-center gap-1.5 font-mono-ui text-[11px] tracking-widest text-[#38f2ff] uppercase">
           ${UI_ICONS.playAd}
           <span data-ad-banner>${L.adBannerLabel}</span>
@@ -1172,8 +1193,16 @@ export class PatrolGame {
     this.adFillEl = this.adModalOverlay.querySelector('[data-ad-fill]')!;
     this.adClaimBtnEl = this.adModalOverlay.querySelector('[data-ad-claim]') as HTMLButtonElement;
     this.adCancelBtnEl = this.adModalOverlay.querySelector('[data-ad-cancel]') as HTMLButtonElement;
-    this.adClaimBtnEl.addEventListener('click', () => this.claimAdReward());
-    this.adCancelBtnEl.addEventListener('click', () => this.closeAdModal());
+    this.adClaimBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.adClaimBtnEl.blur();
+      this.claimAdReward();
+    });
+    this.adCancelBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.adCancelBtnEl.blur();
+      this.closeAdModal();
+    });
     this.root.appendChild(this.adModalOverlay);
 
     // Non-blocking ad status toast
@@ -1539,36 +1568,102 @@ export class PatrolGame {
     }, 2800);
   }
 
-  private openAdModal(kind: AdRewardKind): void {
-    if (this.pendingAdReward !== null) return;
-    if (kind === 'revive' && (this.usedAdReviveThisSortie || !this.state.gameOver)) return;
-    if (kind === 'swap' && !this.stage1Cleared) return;
-    if (kind === 'overdrive' && this.bonuses.overdriveValkyrie) return;
-    if (kind === 'overcharge' && this.bonuses.overchargeWeapon) return;
+  private isAdKindValidForCurrentScreen(kind: AdRewardKind): boolean {
+    if (kind === 'revive') {
+      return this.screenState === 'gameover' && !this.usedAdReviveThisSortie && this.state.gameOver;
+    }
+    if (kind === 'swap') {
+      return (this.screenState === 'stageclear' || this.screenState === 'title') && this.stage1Cleared;
+    }
+    if (kind === 'overdrive') {
+      return this.screenState === 'title' && !this.bonuses.overdriveValkyrie;
+    }
+    if (kind === 'overcharge') {
+      return this.screenState === 'title' && !this.bonuses.overchargeWeapon;
+    }
     if (kind === 'credits') {
       const now = Date.now();
-      if (this.creditAdsClaimedSession >= MAX_CREDIT_ADS_PER_SESSION) return;
-      if (this.lastCreditAdClaimedAtMs > 0 && now - this.lastCreditAdClaimedAtMs < CREDIT_AD_COOLDOWN_MS) return;
+      if (this.screenState !== 'title') return false;
+      if (this.creditAdsClaimedSession >= MAX_CREDIT_ADS_PER_SESSION) return false;
+      if (this.lastCreditAdClaimedAtMs > 0 && now - this.lastCreditAdClaimedAtMs < CREDIT_AD_COOLDOWN_MS) {
+        return false;
+      }
+      return true;
     }
+    return false;
+  }
 
+  private openAdModal(kind: AdRewardKind): void {
+    if (this.pendingAdReward !== null || this.adLookupInFlight) return;
+    if (!this.isAdKindValidForCurrentScreen(kind)) return;
+
+    this.adLookupInFlight = true;
     this.audio.setAdPaused(true);
     portalSdk.requestRewardedAd(
       kind,
-      () => this.applyGrantedAdReward(kind, Date.now()),
-      () => this.openSimulatedAdModal(kind),
-      {
-        onDismissed: () => this.showAdNotice(this.L().adDismissedNotice),
-        onError: () => this.showAdNotice(this.L().adUnavailableNotice),
-        onDone: () => {
+      () => {
+        this.adLookupInFlight = false;
+        if (!this.isAdKindValidForCurrentScreen(kind)) {
           this.audio.setAdPaused(false);
+          return;
+        }
+        this.applyGrantedAdReward(kind, Date.now());
+      },
+      () => {
+        this.adLookupInFlight = false;
+        if (!this.isAdKindValidForCurrentScreen(kind)) {
+          this.audio.setAdPaused(false);
+          return;
+        }
+        this.openSimulatedAdModal(kind);
+      },
+      {
+        onDismissed: () => {
+          this.adLookupInFlight = false;
+          this.showAdNotice(this.L().adDismissedNotice);
+        },
+        onError: () => {
+          this.adLookupInFlight = false;
+          this.showAdNotice(this.L().adUnavailableNotice);
+        },
+        onDone: () => {
+          this.adLookupInFlight = false;
+          if (this.pendingAdReward === null) {
+            this.audio.setAdPaused(false);
+          }
         },
       }
     );
   }
 
+  private tickAdModalCountdown(): void {
+    if (this.pendingAdReward === null) return;
+    const L = this.L();
+    const wallElapsed = Math.max(0, Date.now() - this.adStartedAtMs);
+    const perfElapsed = Math.max(0, performance.now() - this.adStartedAtPerfMs);
+    const elapsedMs = Math.max(wallElapsed, perfElapsed);
+    this.adRemainingSec = Math.max(0, (AD_DURATION_MS - elapsedMs) / 1000);
+    const pct = Math.min(100, Math.round((elapsedMs / AD_DURATION_MS) * 100));
+    this.adFillEl.style.width = `${pct}%`;
+    if (this.adRemainingSec <= 0) {
+      if (this.adTimerHandle) {
+        window.clearInterval(this.adTimerHandle);
+        this.adTimerHandle = 0;
+      }
+      this.adTimerEl.textContent = L.adReadyToClaim;
+      this.adClaimBtnEl.disabled = false;
+      this.adClaimBtnEl.textContent = L.adClaimBtn;
+    } else {
+      this.adTimerEl.textContent = L.adTimeLeft(this.adRemainingSec.toFixed(1));
+      this.adClaimBtnEl.disabled = true;
+      this.adClaimBtnEl.textContent = L.adConnecting;
+    }
+  }
+
   private openSimulatedAdModal(kind: AdRewardKind): void {
     this.pendingAdReward = kind;
     this.adStartedAtMs = Date.now();
+    this.adStartedAtPerfMs = performance.now();
     this.adRemainingSec = AD_DURATION_SEC;
     this.adFillEl.style.width = '0%';
     this.syncAdModalText(kind);
@@ -1576,20 +1671,7 @@ export class PatrolGame {
 
     if (this.adTimerHandle) window.clearInterval(this.adTimerHandle);
     this.adTimerHandle = window.setInterval(() => {
-      const L = this.L();
-      const elapsedMs = Math.max(0, Date.now() - this.adStartedAtMs);
-      this.adRemainingSec = Math.max(0, (AD_DURATION_MS - elapsedMs) / 1000);
-      const pct = Math.min(100, Math.round((elapsedMs / AD_DURATION_MS) * 100));
-      this.adFillEl.style.width = `${pct}%`;
-      if (this.adRemainingSec <= 0) {
-        window.clearInterval(this.adTimerHandle);
-        this.adTimerHandle = 0;
-        this.adTimerEl.textContent = L.adReadyToClaim;
-        this.adClaimBtnEl.disabled = false;
-        this.adClaimBtnEl.textContent = L.adClaimBtn;
-      } else {
-        this.adTimerEl.textContent = L.adTimeLeft(this.adRemainingSec.toFixed(1));
-      }
+      this.tickAdModalCountdown();
     }, 100);
   }
 
@@ -1600,15 +1682,21 @@ export class PatrolGame {
     }
     this.pendingAdReward = null;
     this.adStartedAtMs = 0;
+    this.adStartedAtPerfMs = 0;
+    this.adRemainingSec = 0;
     this.adModalOverlay.classList.add('hidden');
+    this.audio.setAdPaused(false);
   }
 
   private claimAdReward(): void {
     const nowMs = Date.now();
+    const perfElapsed =
+      this.adStartedAtPerfMs > 0 ? Math.max(0, performance.now() - this.adStartedAtPerfMs) : 0;
+    const effectiveNowMs = Math.max(nowMs, this.adStartedAtMs + Math.floor(perfElapsed));
     const check = validateAdRewardClaim({
       pendingKind: this.pendingAdReward,
       adStartedAtMs: this.adStartedAtMs,
-      nowMs,
+      nowMs: effectiveNowMs,
       usedReviveThisSortie: this.usedAdReviveThisSortie,
       isGameOver: this.state.gameOver,
       stage1Cleared: this.stage1Cleared,
@@ -1617,16 +1705,23 @@ export class PatrolGame {
       lastCreditAdClaimedAtMs: this.lastCreditAdClaimedAtMs,
     });
     if (!check.ok) {
+      if (check.reason === 'timer_incomplete') {
+        this.tickAdModalCountdown();
+      } else {
+        this.closeAdModal();
+        this.showAdNotice(this.L().adUnavailableNotice);
+      }
       return;
     }
 
     const kind = this.pendingAdReward;
     this.closeAdModal();
     if (!kind) return;
-    this.applyGrantedAdReward(kind, nowMs);
+    this.applyGrantedAdReward(kind, effectiveNowMs);
   }
 
   private applyGrantedAdReward(kind: AdRewardKind, nowMs: number): void {
+    this.audio.setAdPaused(false);
     if (kind === 'credits') {
       this.creditAdsClaimedSession += 1;
       this.lastCreditAdClaimedAtMs = nowMs;
@@ -1641,10 +1736,15 @@ export class PatrolGame {
     } else if (kind === 'swap') {
       this.unlockedValkyries.add('vf1j');
       this.unlockedValkyries.add('vf19');
-      if (this.selectedValkyrie === 'vf1s') {
-        this.selectedValkyrie = 'vf1j';
-        this.renderer.setValkyrieModel('vf1j');
-      }
+      const targetValk =
+        this.pendingSwapTarget && (this.pendingSwapTarget === 'vf1j' || this.pendingSwapTarget === 'vf19')
+          ? this.pendingSwapTarget
+          : this.selectedValkyrie === 'vf1s'
+            ? 'vf1j'
+            : this.selectedValkyrie;
+      this.pendingSwapTarget = null;
+      this.selectedValkyrie = targetValk;
+      this.renderer.setValkyrieModel(targetValk);
       if (this.screenState === 'stageclear') {
         this.refreshStageClearUi();
       } else {
@@ -1671,6 +1771,7 @@ export class PatrolGame {
   private selectValkyrie(id: ValkyrieId): void {
     if (!this.unlockedValkyries.has(id)) {
       if (this.stage1Cleared) {
+        this.pendingSwapTarget = id;
         this.openAdModal('swap');
       } else {
         this.hangarStatusEl.dataset.lockedWarn = '1';
@@ -1739,6 +1840,7 @@ export class PatrolGame {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
+    window.addEventListener('focus', this.onWindowFocus);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
 
     this.worldCanvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -1840,7 +1942,7 @@ export class PatrolGame {
     if (e.repeat) return;
 
     if (e.code === 'KeyT') {
-      this.input.transformJustPressed = true;
+      this.queuedTransformCount += 1;
     } else if (e.code === 'KeyE') {
       this.input.rollJustPressed = true;
     } else if (e.code === 'KeyL') {
@@ -1884,6 +1986,7 @@ export class PatrolGame {
     this.touchFireDown = false;
     this.touchStickX = 0;
     this.touchStickY = 0;
+    this.queuedTransformCount = 0;
     this.input.mouseSteerActive = false;
     this.input.fireMissilesJustPressed = false;
     this.input.rollJustPressed = false;
@@ -1900,6 +2003,12 @@ export class PatrolGame {
     this.clearAllInputs();
   };
 
+  private onWindowFocus = (): void => {
+    if (this.pendingAdReward !== null) {
+      this.tickAdModalCountdown();
+    }
+  };
+
   private onVisibilityChange = (): void => {
     if (document.hidden) {
       this.clearAllInputs();
@@ -1908,7 +2017,11 @@ export class PatrolGame {
         portalSdk.gameplayStop();
       }
     } else {
-      this.audio.setAdPaused(false);
+      if (this.pendingAdReward !== null) {
+        this.tickAdModalCountdown();
+      } else {
+        this.audio.setAdPaused(false);
+      }
       if (this.screenState === 'playing') {
         portalSdk.gameplayStart();
       }
@@ -2024,6 +2137,7 @@ export class PatrolGame {
       await this.ensureStageTextures(nextStageId);
       this.currentStageNum = nextStageNum;
       this.selectedStage = nextStageId;
+      this.usedAdReviveThisSortie = false;
       this.clearAllInputs();
       this.particles = [];
       this.renderer.clearTrails();
@@ -2149,6 +2263,10 @@ export class PatrolGame {
 
     if (this.screenState === 'title' || this.screenState === 'playing') {
       const isTitleDemo = this.screenState === 'title';
+      if (this.screenState === 'playing' && this.queuedTransformCount > 0) {
+        this.input.transformJustPressed = true;
+        this.queuedTransformCount -= 1;
+      }
       const activeInput: SurvivalInput =
         this.screenState === 'playing'
           ? this.buildActiveInput()
@@ -2249,6 +2367,7 @@ export class PatrolGame {
           void portalSdk.submitScore(this.state.score, false);
           this.setScreenState('stageclear');
         } else if (this.state.gameOver) {
+          this.clearAllInputs();
           this.syncEarnedCredits();
           if (this.state.score > this.bestScore) {
             this.bestScore = this.state.score;
@@ -2256,6 +2375,7 @@ export class PatrolGame {
           }
           portalSdk.gameplayStop();
           void portalSdk.submitScore(this.state.score, true);
+          this.syncHudDom(true);
           this.renderGameOverStats();
           this.goReviveBtnEl.classList.toggle('hidden', this.usedAdReviveThisSortie);
           this.setScreenState('gameover');
@@ -2380,6 +2500,7 @@ export class PatrolGame {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
+    window.removeEventListener('focus', this.onWindowFocus);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     window.removeEventListener('mouseup', this.onMouseUp);
     window.removeEventListener('touchstart', this.onTouchStart);

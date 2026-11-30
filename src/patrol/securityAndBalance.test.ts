@@ -15,6 +15,7 @@ import { normalizeLocale } from './i18n';
 import { CAMPAIGN_STAGE_ORDER, getStageForNumber } from './stages';
 import {
   advanceToNextStage,
+  beginSortieFromIntro,
   createInitialSurvivalState,
   getWeaponArmorMultiplier,
   reviveWithAdReward,
@@ -250,3 +251,53 @@ test('Game Balance & Playability: Boss durability prevents sub-1s melts & all 3 
     assert.ok(kills >= 1, `Stage ${stageNum} (${stageId}) yielded 0 kills in 18s`);
   }
 });
+
+test('Revive resets enemy attack telegraphs and partial-lead enemy fire lands on non-evasive braked Battroid', () => {
+  const s = createInitialSurvivalState('vf1s', 'canyon');
+  s.gameOver = true;
+  s.hp = 0;
+  s.enemies[0].hasAttackToken = true;
+  s.enemies[0].telegraphTimer = 0.05;
+  s.enemyProjectiles.push({
+    id: 5000,
+    pos: { ...s.pos },
+    vel: { x: 0, y: 0, z: 10 },
+    damage: 15,
+    age: 0,
+    maxAge: 2,
+    alive: true,
+  });
+
+  reviveWithAdReward(s);
+  assert.equal(s.gameOver, false);
+  assert.equal(s.hp, s.maxHp);
+  assert.equal(s.invulnTimer, 3.0);
+  assert.equal(s.enemyProjectiles.length, 0);
+  for (const e of s.enemies) {
+    assert.equal(e.hasAttackToken, false);
+    assert.equal(e.telegraphTimer, 0);
+  }
+
+  // Non-evasive braked Battroid must take damage over sustained passive hover (partial lead accuracy check)
+  const baseIntro = createInitialSurvivalState('vf1s', 'canyon');
+  const passive = beginSortieFromIntro(
+    baseIntro,
+    'vf1s',
+    'canyon',
+    0,
+    { overdriveValkyrie: false, overchargeWeapon: false },
+    false
+  );
+  passive.transformMode = 'battroid';
+  passive.transformValue = 2;
+  passive.speed = 4;
+  passive.invulnTimer = 0;
+  for (let f = 0; f < 60 * 14; f++) {
+    stepSurvival(passive, { ...neutralInput(), brake: true }, 1 / 60, null, false);
+  }
+  assert.ok(
+    passive.hp < passive.maxHp || passive.gameOver,
+    `Non-evasive braked Battroid took zero damage in 14s (hp=${passive.hp}/${passive.maxHp})`
+  );
+});
+

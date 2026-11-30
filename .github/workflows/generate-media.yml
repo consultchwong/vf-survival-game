@@ -1,0 +1,370 @@
+name: Generate Platform Media Pack (All Portals)
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Target platform media pack to generate'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - crazygames
+          - bountyboard
+          - y8
+          - gamepix
+          - yandex
+          - social
+
+jobs:
+  generate-media:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build playable portal ZIP bundles
+        env:
+          VITE_ADSENSE_CLIENT_ID: ${{ vars.VITE_ADSENSE_CLIENT_ID || secrets.VITE_ADSENSE_CLIENT_ID }}
+          VITE_AD_DIRECT_URL: ${{ vars.VITE_AD_DIRECT_URL || secrets.VITE_AD_DIRECT_URL }}
+          VITE_CG_LEADERBOARD_KEY: ${{ secrets.VITE_CG_LEADERBOARD_KEY }}
+          VITE_Y8_APP_ID: ${{ vars.VITE_Y8_APP_ID || secrets.VITE_Y8_APP_ID }}
+          VITE_YANDEX_LEADERBOARD: ${{ vars.VITE_YANDEX_LEADERBOARD }}
+        run: |
+          npm run build
+          (cd dist && zip -r ../game-portal-release.zip .)
+
+          if [ "${{ inputs.platform }}" = "all" ] || [ "${{ inputs.platform }}" = "crazygames" ]; then
+            rm -rf dist-cg && npm run build:crazygames
+            (cd dist-cg && zip -r ../crazygames-release.zip .)
+          fi
+
+          if [ "${{ inputs.platform }}" = "all" ] || [ "${{ inputs.platform }}" = "bountyboard" ]; then
+            rm -rf dist-bb && npm run build:bountyboard
+            (cd dist-bb && zip -r ../bountyboard-release.zip .)
+          fi
+
+          if [ "${{ inputs.platform }}" = "all" ] || [ "${{ inputs.platform }}" = "y8" ]; then
+            rm -rf dist-y8 && npm run build:y8
+            (cd dist-y8 && zip -r ../y8-release.zip .)
+          fi
+
+          if [ "${{ inputs.platform }}" = "all" ] || [ "${{ inputs.platform }}" = "gamepix" ]; then
+            rm -rf dist-gp && npm run build:gamepix
+            (cd dist-gp && zip -r ../gamepix-release.zip .)
+          fi
+
+          if [ "${{ inputs.platform }}" = "all" ] || [ "${{ inputs.platform }}" = "yandex" ]; then
+            rm -rf dist-ya && npm run build:yandex
+            (cd dist-ya && zip -r ../yandex-release.zip .)
+          fi
+
+      - name: Install Playwright & Chromium (isolated temp dir)
+        run: |
+          mkdir -p /tmp/pw-runner
+          cd /tmp/pw-runner
+          npm init -y
+          npm install playwright
+          npx playwright install chromium --with-deps
+
+      - name: Ensure ffmpeg and jq are installed
+        run: |
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y ffmpeg jq
+          fi
+
+      - name: Record raw WebGL2 covers, screenshots, and gameplay videos
+        env:
+          PLAYWRIGHT_MODULE: /tmp/pw-runner/node_modules/playwright
+          MEDIA_PLATFORM: ${{ inputs.platform || 'all' }}
+          TRAILER_URL: 'http://127.0.0.1:4173/'
+        run: |
+          npx vite preview --port 4173 --host 127.0.0.1 &
+          SERVER_PID=$!
+          trap "kill $SERVER_PID 2>/dev/null || true" EXIT
+          for i in $(seq 1 30); do
+            if curl -sSf http://127.0.0.1:4173 >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          node scripts/record-media.mjs
+
+      - name: Package CrazyGames Media Pack (1920x1080, 800x1200, 800x800 + 17s Muted MP4s)
+        if: ${{ inputs.platform == 'all' || inputs.platform == 'crazygames' }}
+        run: |
+          mkdir -p media-output/crazygames
+          cp crazygames-release.zip media-output/crazygames/crazygames-release.zip
+
+          OFF16=$(jq -r '.video_16x9 // 1.5' media-output/raw/trim-offsets.json)
+          OFF23=$(jq -r '.video_2x3 // 1.5' media-output/raw/trim-offsets.json)
+
+          # 3 Mandatory Covers
+          ffmpeg -y -i media-output/raw/cover-landscape-1920x1080.png -q:v 2 media-output/crazygames/crazygames-cover-landscape-1920x1080.jpg
+          ffmpeg -y -i media-output/raw/cover-portrait-800x1200.png -q:v 2 media-output/crazygames/crazygames-cover-portrait-800x1200.jpg
+          ffmpeg -y -i media-output/raw/cover-square-800x800.png -q:v 2 media-output/crazygames/crazygames-cover-square-800x800.jpg
+
+          # Gameplay Screenshots (1920x1080)
+          cp media-output/raw/shot-1920x1080-1.png media-output/crazygames/crazygames-screenshot-1-1920x1080.png
+          cp media-output/raw/shot-1920x1080-2.png media-output/crazygames/crazygames-screenshot-2-1920x1080.png
+          cp media-output/raw/shot-1920x1080-3.png media-output/crazygames/crazygames-screenshot-3-1920x1080.png
+
+          # 2 Mandatory Silent Preview Videos: 0.5s static cover opener + 16.5s live gameplay = 17s muted MP4
+          ffmpeg -y -loop 1 -t 0.5 -i media-output/crazygames/crazygames-cover-landscape-1920x1080.jpg \
+            -ss "$OFF16" -i media-output/raw/gameplay-16x9-1280x720.webm \
+            -filter_complex "[0:v]fps=30,scale=1920:1080,setsar=1,format=yuv420p[v0];[1:v]fps=30,scale=1920:1080:flags=lanczos,setsar=1,format=yuv420p,trim=duration=16.5,setpts=PTS-STARTPTS[v1];[v0][v1]concat=n=2:v=1:a=0[v]" \
+            -map "[v]" -an -c:v libx264 -preset fast -crf 21 -movflags +faststart media-output/crazygames/crazygames-video-landscape-1920x1080.mp4
+
+          ffmpeg -y -loop 1 -t 0.5 -i media-output/crazygames/crazygames-cover-portrait-800x1200.jpg \
+            -ss "$OFF23" -i media-output/raw/gameplay-2x3-800x1200.webm \
+            -filter_complex "[0:v]fps=30,scale=800:1200,setsar=1,format=yuv420p[v0];[1:v]fps=30,scale=800:1200,setsar=1,format=yuv420p,trim=duration=16.5,setpts=PTS-STARTPTS[v1];[v0][v1]concat=n=2:v=1:a=0[v]" \
+            -map "[v]" -an -c:v libx264 -preset fast -crf 21 -movflags +faststart media-output/crazygames/crazygames-video-portrait-800x1200.mp4
+
+          cat > media-output/crazygames/SUBMISSION_GUIDE.txt <<'EOF'
+          === VF: Survival — CrazyGames Upload Pack ===
+          Game Build: crazygames-release.zip (CrazyGames SDK v3 integrated)
+          Mandatory Covers:
+            - crazygames-cover-landscape-1920x1080.jpg (1920x1080, 16:9)
+            - crazygames-cover-portrait-800x1200.jpg (800x1200, 2:3)
+            - crazygames-cover-square-800x800.jpg (800x800, 1:1)
+          Mandatory Silent Videos (<50MB):
+            - crazygames-video-landscape-1920x1080.mp4
+            - crazygames-video-portrait-800x1200.mp4
+          Screenshots: crazygames-screenshot-{1..3}-1920x1080.png
+          EOF
+          ls -lh media-output/crazygames/
+
+      - name: Package BountyBoard Media Pack (16:9 Covers, Screenshots, MP4 & Listing Copy)
+        if: ${{ inputs.platform == 'all' || inputs.platform == 'bountyboard' }}
+        run: |
+          mkdir -p media-output/bountyboard
+          cp bountyboard-release.zip media-output/bountyboard/bountyboard-release.zip
+
+          OFF16=$(jq -r '.video_16x9 // 1.5' media-output/raw/trim-offsets.json)
+
+          ffmpeg -y -i media-output/raw/cover-landscape-1920x1080.png -q:v 2 media-output/bountyboard/bountyboard-cover-16x9-1920x1080.jpg
+          ffmpeg -y -i media-output/raw/cover-landscape-1920x1080.png -vf "scale=1280:720" media-output/bountyboard/bountyboard-cover-16x9-1280x720.png
+
+          cp media-output/raw/shot-1920x1080-1.png media-output/bountyboard/bountyboard-screenshot-1-1920x1080.png
+          cp media-output/raw/shot-1920x1080-2.png media-output/bountyboard/bountyboard-screenshot-2-1920x1080.png
+          cp media-output/raw/shot-1920x1080-3.png media-output/bountyboard/bountyboard-screenshot-3-1920x1080.png
+
+          ffmpeg -y -ss "$OFF16" -i media-output/raw/gameplay-16x9-1280x720.webm -t 16.5 \
+            -vf "fps=30,scale=1280:720,setsar=1,format=yuv420p" -c:v libx264 -preset fast -crf 20 -an -movflags +faststart \
+            media-output/bountyboard/bountyboard-preview-16x9-1280x720.mp4
+
+          cat > media-output/bountyboard/SUBMISSION_GUIDE.txt <<'EOF'
+          === VF: Survival — BountyBoard Arcade Upload Pack ===
+          Game Build: bountyboard-release.zip (BBArcade SDK integrated)
+          Cover Thumbnail (16:9): bountyboard-cover-16x9-1920x1080.jpg (or 1280x720 PNG)
+          Screenshots (16:9): bountyboard-screenshot-{1..3}-1920x1080.png
+          Preview Video: bountyboard-preview-16x9-1280x720.mp4
+
+          Listing Description (100+ words ready to paste):
+          Take flight in VF: Survival, a retro pixel-art 3D aerial combat survival game inspired by classic variable mecha dogfights! Thread knife-edge through a razor-tight crimson canyon slit before bursting into open airspace and transforming dynamically between three tactical combat modes: high-speed Fighter, hovering Gerwalk VTOL strafer, and heavy-firepower Battroid mech. Switch mid-flight between the rapid GU-11 rotary cannon, 4-target piercing Beam Laser, and wide 5-Way Plasma bursts, or lock onto entire squadrons to unleash curving Itano Circus micro-missile salvos. Pull off barrel-roll dodges with invulnerability frames to survive escalating enemy waves, artillery gunships, and colossal Zentradi flagship cruisers across five distinct biomes: Red Canyon Citadel, South Ataria Ocean, Arctic Glacier, Macross Neon City, and Orbital Asteroid Belt. Clear Stage 1 to unlock the Hangar, swap into the agile VF-1J Crimson or blistering VF-19 Blaze, and push your high score to the top of the leaderboard!
+
+          Controls:
+          - Move / Climb / Dive: W A S D, Arrow Keys, Mouse, or Touch Virtual Stick
+          - Transform (Fighter / Gerwalk / Battroid): T
+          - Primary Fire: Space, J, or Left-Click
+          - Itano Circus Micro-Missiles: K or Right-Click
+          - Switch Weapon: F or 4 / 5 / 6
+          - Target Lock-On / Cycle: L / Tab or X
+          - Barrel Roll Evade: E | Air Brake: Q | Afterburner: Shift | Camera: V or 1 / 2 / 3
+          EOF
+          ls -lh media-output/bountyboard/
+
+      - name: Package Y8 Media Pack (760x570 <=2MB, 1280x720 <=5MB, 1920x1080, 1080x1920, >=15s MP4s)
+        if: ${{ inputs.platform == 'all' || inputs.platform == 'y8' }}
+        run: |
+          mkdir -p media-output/y8
+          cp y8-release.zip media-output/y8/y8-release.zip
+
+          OFF16=$(jq -r '.video_16x9 // 1.5' media-output/raw/trim-offsets.json)
+          OFF43=$(jq -r '.video_4x3 // 1.5' media-output/raw/trim-offsets.json)
+
+          # Y8 Standard Screenshots (760x570, 4:3, <=2MB)
+          ffmpeg -y -i media-output/raw/shot-760x570-1.png -q:v 3 media-output/y8/y8-screenshot-standard-1-760x570.jpg
+          ffmpeg -y -i media-output/raw/shot-760x570-2.png -q:v 3 media-output/y8/y8-screenshot-standard-2-760x570.jpg
+          ffmpeg -y -i media-output/raw/shot-760x570-3.png -q:v 3 media-output/y8/y8-screenshot-standard-3-760x570.jpg
+
+          # Y8 Widescreen Screenshots (1280x720, 16:9, <=5MB)
+          ffmpeg -y -i media-output/raw/shot-1280x720-1.png -q:v 2 media-output/y8/y8-screenshot-widescreen-1-1280x720.jpg
+          ffmpeg -y -i media-output/raw/shot-1280x720-2.png -q:v 2 media-output/y8/y8-screenshot-widescreen-2-1280x720.jpg
+          ffmpeg -y -i media-output/raw/shot-1280x720-3.png -q:v 2 media-output/y8/y8-screenshot-widescreen-3-1280x720.jpg
+
+          # Y8 Promo Assets (Landscape 1920x1080, Portrait 1080x1920, Card 760x570)
+          ffmpeg -y -i media-output/raw/cover-landscape-1920x1080.png -q:v 2 media-output/y8/y8-promo-landscape-1920x1080.jpg
+          ffmpeg -y -i media-output/raw/cover-portrait-800x1200.png -vf "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920" -q:v 2 media-output/y8/y8-promo-portrait-1080x1920.jpg
+          ffmpeg -y -i media-output/raw/shot-760x570-2.png -q:v 2 media-output/y8/y8-promo-card-760x570.jpg
+
+          # Y8 Gameplay Videos (>=15s, no black opening frame)
+          ffmpeg -y -ss "$OFF16" -i media-output/raw/gameplay-16x9-1280x720.webm -t 16.5 \
+            -vf "fps=30,scale=1280:720,setsar=1,format=yuv420p" -c:v libx264 -preset fast -crf 20 -an -movflags +faststart \
+            media-output/y8/y8-video-16x9-1280x720.mp4
+          ffmpeg -y -ss "$OFF43" -i media-output/raw/gameplay-4x3-960x720.webm -t 16.5 \
+            -vf "fps=30,scale=960:720,setsar=1,format=yuv420p" -c:v libx264 -preset fast -crf 20 -an -movflags +faststart \
+            media-output/y8/y8-video-4x3-960x720.mp4
+
+          cat > media-output/y8/SUBMISSION_GUIDE.txt <<'EOF'
+          === VF: Survival — Y8 Developer Portal Upload Pack ===
+          Game Build: y8-release.zip (Y8 Minimal SDK v2 integrated)
+          Standard Screenshots (760x570, 4:3, <=2MB): y8-screenshot-standard-{1..3}-760x570.jpg
+          Widescreen Screenshots (1280x720, 16:9, <=5MB): y8-screenshot-widescreen-{1..3}-1280x720.jpg
+          Promotional Art:
+            - y8-promo-landscape-1920x1080.jpg (1920x1080, 16:9)
+            - y8-promo-portrait-1080x1920.jpg (1080x1920, 9:16)
+            - y8-promo-card-760x570.jpg (760x570, 4:3 game card)
+          Gameplay Videos (>=15s, real gameplay from frame 0):
+            - y8-video-16x9-1280x720.mp4
+            - y8-video-4x3-960x720.mp4
+          EOF
+          ls -lh media-output/y8/
+
+      - name: Package GamePix Media Pack (Text-Free 250x250, 100x100, 512x512 Icons & 1360x850 Cover)
+        if: ${{ inputs.platform == 'all' || inputs.platform == 'gamepix' }}
+        run: |
+          mkdir -p media-output/gamepix
+          cp gamepix-release.zip media-output/gamepix/gamepix-release.zip
+
+          # Text-free Icons (GamePix strictly disallows embedded titles/watermarks on cover & icons)
+          ffmpeg -y -i media-output/raw/clean-square-800x800.png -vf "scale=512:512:flags=lanczos" media-output/gamepix/gamepix-icon-512x512.png
+          ffmpeg -y -i media-output/raw/clean-square-800x800.png -vf "scale=250:250:flags=lanczos" media-output/gamepix/gamepix-icon-250x250.png
+          ffmpeg -y -i media-output/raw/clean-square-800x800.png -vf "scale=100:100:flags=lanczos" media-output/gamepix/gamepix-icon-100x100.png
+
+          # Text-free Featured Covers (1360x850 16:10 + 1920x1080 16:9)
+          ffmpeg -y -i media-output/raw/clean-landscape-1920x1080.png -vf "scale=1360:850:force_original_aspect_ratio=increase,crop=1360:850" -q:v 2 media-output/gamepix/gamepix-cover-1360x850.jpg
+          ffmpeg -y -i media-output/raw/clean-landscape-1920x1080.png -q:v 2 media-output/gamepix/gamepix-cover-1920x1080.jpg
+
+          # Gameplay Screenshots
+          cp media-output/raw/shot-1280x720-1.png media-output/gamepix/gamepix-screenshot-1-1280x720.png
+          cp media-output/raw/shot-1280x720-2.png media-output/gamepix/gamepix-screenshot-2-1280x720.png
+          cp media-output/raw/shot-1280x720-3.png media-output/gamepix/gamepix-screenshot-3-1280x720.png
+
+          cat > media-output/gamepix/SUBMISSION_GUIDE.txt <<'EOF'
+          === VF: Survival — GamePix Developer Portal Upload Pack ===
+          Game Build: gamepix-release.zip (GamePix SDK v3 integrated)
+          All Icons & Covers below were captured with ?clean=1 (ZERO text, logos, or watermarks per GamePix policy):
+            - gamepix-icon-250x250.png (250x250 primary catalog icon)
+            - gamepix-icon-100x100.png (100x100 compact icon)
+            - gamepix-icon-512x512.png (512x512 high-res source icon)
+            - gamepix-cover-1360x850.jpg (1360x850 featured banner)
+            - gamepix-cover-1920x1080.jpg (1920x1080 landscape cover)
+          Screenshots (1280x720): gamepix-screenshot-{1..3}-1280x720.png
+          EOF
+          ls -lh media-output/gamepix/
+
+      - name: Package Yandex Games Media Pack (512x512 Icon, 800x470 Cover, 1560x520 Hero, Desktop & Mobile Shots, Promo MP4s)
+        if: ${{ inputs.platform == 'all' || inputs.platform == 'yandex' }}
+        run: |
+          mkdir -p media-output/yandex
+          cp yandex-release.zip media-output/yandex/yandex-release.zip
+
+          OFF16=$(jq -r '.video_16x9 // 1.5' media-output/raw/trim-offsets.json)
+          OFF916=$(jq -r '.video_9x16 // 1.5' media-output/raw/trim-offsets.json)
+
+          # 512x512 Maskable-Safe PNG Icon (clean center focus, no UI clutter)
+          ffmpeg -y -i media-output/raw/clean-square-800x800.png -vf "scale=512:512:flags=lanczos" media-output/yandex/yandex-icon-512x512.png
+
+          # 800x470 PNG Catalog Cover (branded)
+          ffmpeg -y -i media-output/raw/cover-landscape-1920x1080.png -vf "scale=800:470:force_original_aspect_ratio=increase,crop=800:470" media-output/yandex/yandex-cover-800x470.png
+
+          # 1560x520 Featured Hero Banner
+          ffmpeg -y -i media-output/raw/cover-landscape-1920x1080.png -vf "scale=1560:520:force_original_aspect_ratio=increase,crop=1560:520" -q:v 2 media-output/yandex/yandex-hero-1560x520.jpg
+
+          # Desktop (16:9 >=1280x720) & Mobile (9:16 >=720x1280) Gameplay Screenshots
+          cp media-output/raw/shot-1280x720-1.png media-output/yandex/yandex-screenshot-desktop-1-1280x720.png
+          cp media-output/raw/shot-1280x720-2.png media-output/yandex/yandex-screenshot-desktop-2-1280x720.png
+          cp media-output/raw/shot-1280x720-3.png media-output/yandex/yandex-screenshot-desktop-3-1280x720.png
+          cp media-output/raw/shot-720x1280-1.png media-output/yandex/yandex-screenshot-mobile-1-720x1280.png
+          cp media-output/raw/shot-720x1280-2.png media-output/yandex/yandex-screenshot-mobile-2-720x1280.png
+
+          # Promo Videos (<=28s, <=100MB, height >=400px)
+          ffmpeg -y -ss "$OFF16" -i media-output/raw/gameplay-16x9-1280x720.webm -t 16.5 \
+            -vf "fps=30,scale=1280:720,setsar=1,format=yuv420p" -c:v libx264 -preset fast -crf 20 -an -movflags +faststart \
+            media-output/yandex/yandex-promo-horizontal-1280x720.mp4
+          ffmpeg -y -ss "$OFF916" -i media-output/raw/gameplay-9x16-720x1280.webm -t 16.5 \
+            -vf "fps=30,scale=720:1280,setsar=1,format=yuv420p" -c:v libx264 -preset fast -crf 20 -an -movflags +faststart \
+            media-output/yandex/yandex-promo-vertical-720x1280.mp4
+
+          cat > media-output/yandex/SUBMISSION_GUIDE.txt <<'EOF'
+          === VF: Survival — Yandex Games Console Upload Pack ===
+          Game Build: yandex-release.zip (YaGames SDK v2 integrated)
+          Icon (512x512 PNG, square maskable safe zone): yandex-icon-512x512.png
+          Catalog Cover (800x470 PNG): yandex-cover-800x470.png
+          Collections Hero Banner (1560x520): yandex-hero-1560x520.jpg
+          Desktop Screenshots (16:9, 1280x720): yandex-screenshot-desktop-{1..3}-1280x720.png
+          Mobile Portrait Screenshots (9:16, 720x1280): yandex-screenshot-mobile-{1..2}-720x1280.png
+          Optional Promo Videos (MP4 <=28s, <=100MB):
+            - yandex-promo-horizontal-1280x720.mp4
+            - yandex-promo-vertical-720x1280.mp4
+          EOF
+          ls -lh media-output/yandex/
+
+      - name: Package Social / Vertical Shorts Clip (1080x1920)
+        if: ${{ inputs.platform == 'all' || inputs.platform == 'social' }}
+        run: |
+          mkdir -p media-output/social
+          OFF916=$(jq -r '.video_9x16 // 1.5' media-output/raw/trim-offsets.json)
+          ffmpeg -y -ss "$OFF916" -i media-output/raw/gameplay-9x16-720x1280.webm -t 16.5 \
+            -vf "fps=30,scale=1080:1920:flags=lanczos,setsar=1,format=yuv420p" -c:v libx264 -preset fast -crf 20 -an -movflags +faststart \
+            media-output/social/social-shorts-9x16-1080x1920.mp4
+          ls -lh media-output/social/
+
+      - name: Upload CrazyGames Media Pack
+        if: ${{ inputs.platform == 'all' || inputs.platform == 'crazygames' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: crazygames-media-pack
+          path: media-output/crazygames/
+          retention-days: 30
+
+      - name: Upload BountyBoard Media Pack
+        if: ${{ inputs.platform == 'all' || inputs.platform == 'bountyboard' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: bountyboard-media-pack
+          path: media-output/bountyboard/
+          retention-days: 30
+
+      - name: Upload Y8 Media Pack
+        if: ${{ inputs.platform == 'all' || inputs.platform == 'y8' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: y8-media-pack
+          path: media-output/y8/
+          retention-days: 30
+
+      - name: Upload GamePix Media Pack
+        if: ${{ inputs.platform == 'all' || inputs.platform == 'gamepix' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: gamepix-media-pack
+          path: media-output/gamepix/
+          retention-days: 30
+
+      - name: Upload Yandex Games Media Pack
+        if: ${{ inputs.platform == 'all' || inputs.platform == 'yandex' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: yandex-media-pack
+          path: media-output/yandex/
+          retention-days: 30
+
+      - name: Upload Social Shorts Pack
+        if: ${{ inputs.platform == 'all' || inputs.platform == 'social' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: social-shorts-pack
+          path: media-output/social/
+          retention-days: 30

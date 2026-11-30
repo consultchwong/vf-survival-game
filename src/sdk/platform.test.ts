@@ -220,3 +220,60 @@ test('YandexGamesAdapter, GamePixAdapter, BountyBoardAdapter, and CrazyGamesAdap
     }
   }
 });
+
+test('StandaloneAdapter recovers from a hung/blocked AdSense adBreak stub via fallback without locking', async () => {
+  const g = globalThis as unknown as { window?: Record<string, unknown> };
+  const prevWindow = g.window;
+  try {
+    g.window = {
+      adBreak: () => {
+        // Hung stub pushing to adsbygoogle without firing beforeReward or adBreakDone
+      },
+    };
+    const standalone = createPortalAdapter('standalone');
+    let fellBack = 0;
+    let doneCalls = 0;
+
+    await new Promise<void>((resolve, reject) => {
+      const guard = setTimeout(() => reject(new Error('Hung adBreak stub never recovered')), 3000);
+      standalone.requestRewardedAd(
+        'revive',
+        () => {},
+        () => {
+          fellBack += 1;
+          clearTimeout(guard);
+          resolve();
+        },
+        {
+          onDone: () => {
+            doneCalls += 1;
+          },
+        }
+      );
+    });
+    assert.equal(fellBack, 1);
+    assert.equal(doneCalls, 0);
+
+    // Subsequent ad request must not stay locked
+    await new Promise<void>((resolve, reject) => {
+      const guard = setTimeout(() => reject(new Error('Second ad request remained locked')), 3000);
+      standalone.requestRewardedAd(
+        'credits',
+        () => {},
+        () => {
+          fellBack += 1;
+          clearTimeout(guard);
+          resolve();
+        }
+      );
+    });
+    assert.equal(fellBack, 2);
+  } finally {
+    if (prevWindow === undefined) {
+      delete g.window;
+    } else {
+      g.window = prevWindow;
+    }
+  }
+});
+
